@@ -106,28 +106,36 @@ pacman -U --noconfirm /home/builder/xsnow/*.pkg.tar.zst
 chroot "${ROOTFS}" /bin/bash -c "userdel -r builder 2>/dev/null; rm -f /etc/sudoers.d/builder; pacman -Rns --noconfirm \$(pacman -Qdtq) 2>/dev/null; pacman -Scc --noconfirm" || true
 
 # ---- ArchPup Xmas tools ----
-# archpup-snow: xsnow with EVERY effect on (falls back to plain xsnow if an option is unknown)
+# archpup-snow: xsnow with all effects, drawn straight on the desktop (no compositor needed)
 cat << 'EOF' > "${ROOTFS}/usr/local/bin/archpup-snow"
 #!/bin/sh
-# usage: archpup-snow [full|light|off|toggle]
-MODE="${1:-full}"
+# usage: archpup-snow [auto|full|light|compat|off|toggle]
+MODE="${1:-auto}"
+WP=/usr/share/backgrounds/archpup-wallpaper.jpg
+restore_wp() { [ -r "$WP" ] && feh --bg-fill "$WP" 2>/dev/null; }
 case "$MODE" in
-  off) pkill -x xsnow; exit 0 ;;
-  toggle) if pgrep -x xsnow >/dev/null; then pkill -x xsnow; exit 0; fi; MODE=full ;;
+  off) pkill -x xsnow; sleep 1; restore_wp; exit 0 ;;
+  toggle) if pgrep -x xsnow >/dev/null; then pkill -x xsnow; sleep 1; restore_wp; exit 0; fi; MODE=auto ;;
 esac
 command -v xsnow >/dev/null || { yad --info --text="xsnow is not installed in this build." 2>/dev/null; exit 1; }
 pkill -x xsnow 2>/dev/null; sleep 1
-if [ "$MODE" = "light" ]; then
-  exec xsnow -nomenu -defaults -snow -nosanta -notrees -showbirds 0 -moon 0 -aurora 0 -stars 0 -nometeors
+restore_wp
+# In a VM, skip the heaviest effects (aurora + meteors) by default
+if [ "$MODE" = "auto" ]; then
+  if systemd-detect-virt --vm -q 2>/dev/null; then MODE=vm; else MODE=full; fi
 fi
-xsnow -nomenu -defaults \
-  -snow -snowflakes 150 -fluffy -blowsnow \
-  -showsanta -showrudolph -santa 4 \
-  -treetype all -trees 12 \
-  -wind -stars 60 -meteors \
-  -moon 1 -halo 1 -aurora 1 \
-  -showbirds 1 -nbirds 40 -followsanta 1 \
-  || xsnow -nomenu || xsnow
+COMMON="-nomenu -noconfig -root -allworkspaces 1"
+case "$MODE" in
+  light)  exec xsnow $COMMON -snow -nosanta -notrees -showbirds 0 -moon 0 -aurora 0 -stars 0 -nometeors ;;
+  compat) exec xsnow -nomenu -noconfig ;;
+  vm)     xsnow $COMMON -snow -snowflakes 80 -fluffy -blowsnow -showsanta -showrudolph -santa 3 \
+            -treetype all -trees 8 -wind -stars 40 -nometeors -moon 1 -halo 1 -aurora 0 \
+            -showbirds 1 -nbirds 20 -followsanta 1 || xsnow $COMMON ;;
+  *)      xsnow $COMMON -snow -snowflakes 150 -fluffy -blowsnow -showsanta -showrudolph -santa 4 \
+            -treetype all -trees 12 -wind -stars 60 -meteors -moon 1 -halo 1 -aurora 1 \
+            -showbirds 1 -nbirds 40 -followsanta 1 || xsnow $COMMON ;;
+esac
+restore_wp
 EOF
 chmod +x "${ROOTFS}/usr/local/bin/archpup-snow"
 cat << 'EOF' > "${ROOTFS}/usr/local/bin/archpup-tree"
@@ -160,7 +168,9 @@ PICK=$(yad --list --title="ArchPup Xmas Fun" --window-icon="/usr/share/pixmaps/a
   --width=460 --height=380 --center --text="<b>Ho ho ho! Pick something fun:</b>" \
   --column="App" --column="What it does" \
   "Snow on/off" "Toggle FULL xsnow: snow, Santa + Rudolph, trees, birds, moon, aurora, stars, meteors, wind" \
+  "Snow FULL" "Everything incl. aurora + meteors (may be slow in a VM)" \
   "Snow light" "Only falling snow, no extras" \
+  "Snow compat" "Try this if the snow looks broken on your PC" \
   "Xmas tree" "Animated Christmas tree in the terminal" \
   "Xeyes" "Eyes that follow your mouse" \
   "Matrix" "Matrix rain (cmatrix)" \
@@ -169,7 +179,9 @@ PICK=$(yad --list --title="ArchPup Xmas Fun" --window-icon="/usr/share/pixmaps/a
   "Talking cow" "Cowsay tells a fortune" --print-column=1 | cut -d'|' -f1)
 case "$PICK" in
   "Snow on/off") archpup-snow toggle & ;;
+  "Snow FULL") archpup-snow full & ;;
   "Snow light") archpup-snow light & ;;
+  "Snow compat") archpup-snow compat & ;;
   "Xmas tree") xterm -geometry 40x20 -e archpup-tree & ;;
   "Xeyes") xeyes & ;;
   "Matrix") xterm -e cmatrix & ;;
@@ -308,6 +320,20 @@ EOF
 
 cat << 'EOF' >> "${ROOTFS}/root/.bash_profile"
 if [ -z "$DISPLAY" ] && [ "$(tty)" = "/dev/tty1" ]; then
+  # VirtualBox/VMware/QEMU: turn off glamor acceleration (fixes missing text + snow trails)
+  mkdir -p /etc/X11/xorg.conf.d
+  if systemd-detect-virt --vm -q 2>/dev/null || grep -qw archpup.safegfx /proc/cmdline; then
+    cat > /etc/X11/xorg.conf.d/20-archpup-safegfx.conf <<'XEOF'
+Section "Device"
+    Identifier "ArchPup Safe Graphics"
+    Driver     "modesetting"
+    Option     "AccelMethod" "none"
+    Option     "ShadowFB" "true"
+EndSection
+XEOF
+  else
+    rm -f /etc/X11/xorg.conf.d/20-archpup-safegfx.conf
+  fi
   exec startx
 fi
 EOF
@@ -4359,13 +4385,13 @@ xsetroot -solid "#b9e8f5"
 
 if [ -r "/usr/share/backgrounds/archpup-wallpaper.jpg" ]; then
   feh --bg-fill /usr/share/backgrounds/archpup-wallpaper.jpg \
-    >/tmp/archpup-feh.log 2>&1 &
+    >/tmp/archpup-feh.log 2>&1
 fi
 
 nm-applet >/tmp/archpup-network.log 2>&1 &
 /usr/local/bin/quicksetup >/tmp/archpup-quicksetup.log 2>&1 &
 # Let it snow (starts after JWM is up)
-(sleep 6; /usr/local/bin/archpup-snow full) >/tmp/archpup-xsnow.log 2>&1 &
+(sleep 10; /usr/local/bin/archpup-snow auto) >/tmp/archpup-xsnow.log 2>&1 &
 exec jwm
 EOF
 chmod +x "${ROOTFS}/root/.xinitrc"
